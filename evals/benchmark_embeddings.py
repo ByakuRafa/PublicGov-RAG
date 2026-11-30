@@ -53,11 +53,47 @@ RETRIEVAL_MODES = [
 ]
 
 
-def _load_corpus(from_db: bool) -> List[Document]:
+def _find_populated_source_collection() -> Optional[tuple[str, int]]:
+    """Encontra a maior coleção principal não-vazia (excluindo coleções bench_*) no pgvector."""
+    sql = """
+        SELECT c.name, COUNT(e.id) AS total
+        FROM langchain_pg_collection c
+        INNER JOIN langchain_pg_embedding e ON e.collection_id = c.uuid
+        WHERE c.name NOT LIKE 'bench_%'
+        GROUP BY c.name
+        HAVING COUNT(e.id) > 0
+        ORDER BY total DESC
+        LIMIT 1
+    """
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(text(sql)).fetchone()
+            if row:
+                return str(row[0]), int(row[1])
+    except Exception:
+        return None
+    return None
+
+
+def _load_corpus(from_db: bool, source_collection: Optional[str] = None) -> List[Document]:
     if from_db:
-        docs = get_all_indexed_documents()
+        docs = get_all_indexed_documents(collection_name=source_collection)
+        if not docs and source_collection is None:
+            fallback = _find_populated_source_collection()
+            if fallback:
+                fallback_name, fallback_count = fallback
+                expected_name = sanitize_collection_name()
+                print(
+                    f"ℹ️ Coleção ativa '{expected_name}' vazia; carregando corpus de "
+                    f"'{fallback_name}' ({fallback_count} chunks)."
+                )
+                docs = get_all_indexed_documents(collection_name=fallback_name)
         if not docs:
-            raise RuntimeError("Nenhum documento encontrado no pgvector ativo para --from-db.")
+            target = source_collection or sanitize_collection_name()
+            raise RuntimeError(
+                f"Nenhum documento encontrado na coleção '{target}' do pgvector para --from-db. "
+                "Use --source-collection <nome> ou omita --from-db para usar evals/sample_corpus.json."
+            )
         return docs
 
     if not CORPUS_PATH.exists():
@@ -116,11 +152,12 @@ def run_benchmark(
     selected_keys: List[str],
     from_db: bool = False,
     reindex: bool = False,
+    source_collection: Optional[str] = None,
 ) -> Dict[str, Any]:
     with open(DATASET_PATH, "r", encoding="utf-8") as f:
         dataset_items = [item for item in json.load(f) if item.get("in_scope") and item.get("expected_source")]
 
-    corpus = _load_corpus(from_db=from_db)
+    corpus = _load_corpus(from_db=from_db, source_collection=source_collection)
     print(f"Corpus carregado: {len(corpus)} chunks | Perguntas in-scope: {len(dataset_items)}")
 
     summary_rows: List[Dict[str, Any]] = []
@@ -248,8 +285,18 @@ def main() -> None:
         action="store_true",
         help="Recria as coleções de benchmark no pgvector antes de testar.",
     )
+    parser.add_argument(
+        "--source-collection",
+        default=None,
+        help="Nome explícito da coleção pgvector de origem ao usar --from-db.",
+    )
     args = parser.parse_args()
-    run_benchmark(selected_keys=args.models, from_db=args.from_db, reindex=args.reindex)
+    run_benchmark(
+        selected_keys=args.models,
+        from_db=args.from_db,
+        reindex=args.reindex,
+        source_collection=args.source_collection,
+    )
 
 
 if __name__ == "__main__":

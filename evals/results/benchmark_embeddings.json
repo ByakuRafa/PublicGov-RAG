@@ -5,31 +5,40 @@
       "model_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
       "dim": 384,
       "mode": "vector_only",
-      "recall_at_4": 0.8,
-      "mrr_at_4": 0.7056,
-      "avg_latency_ms": 40.0,
-      "index_time_s": 5.26
+      "recall_at_4": 0.4,
+      "mrr_at_4": 0.3222,
+      "avg_latency_ms": 40.4,
+      "index_time_s": 9.45
     },
     {
       "embedding": "MiniLM-L12-v2 (384d)",
       "model_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
       "dim": 384,
       "mode": "hybrid_rrf",
-      "recall_at_4": 0.9333,
-      "mrr_at_4": 0.8667,
-      "avg_latency_ms": 50.5,
-      "index_time_s": 5.26
+      "recall_at_4": 0.8667,
+      "mrr_at_4": 0.6056,
+      "avg_latency_ms": 146.1,
+      "index_time_s": 9.45
     },
     {
       "embedding": "MiniLM-L12-v2 (384d)",
       "model_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
       "dim": 384,
       "mode": "hybrid_rrf_rerank",
-      "recall_at_4": 0.9333,
-      "mrr_at_4": 0.7889,
-      "avg_latency_ms": 2510.2,
-      "index_time_s": 5.26
+      "recall_at_4": 0.8667,
+      "mrr_at_4": 0.6056,
+      "avg_latency_ms": 151.2,
+      "index_time_s": 9.45
     }
   ],
-  "skipped": []
+  "skipped": [
+    {
+      "embedding": "EmbeddingGemma-2 (768d)",
+      "reason": "The model 'google/embeddinggemma-2' requires:\n- sentence-transformers>=6.1.0, but sentence-transformers==6.0.0 is installed. Older versions ignore the order of multimodal dict inputs and cannot put several images or texts into a single embedding.\nInstall compatible versions with:\n    pip install -U \"sentence-transformers>=6.1.0\""
+    },
+    {
+      "embedding": "EmbeddingGemma-2 (256d MRL)",
+      "reason": "The model 'google/embeddinggemma-2' requires:\n- sentence-transformers>=6.1.0, but sentence-transformers==6.0.0 is installed. Older versions ignore the order of multimodal dict inputs and cannot put several images or texts into a single embedding.\nInstall compatible versions with:\n    pip install -U \"sentence-transformers>=6.1.0\""
+    }
+  ]
 }
