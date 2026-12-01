@@ -6,9 +6,19 @@ from langchain_postgres import PGVector
 
 from app.core.config import settings
 from app.db.session import engine
-from app.services.embedding_factory import get_embeddings, sanitize_collection_name
+from app.services.embedding_factory import (
+    clear_embeddings_cache,
+    get_embeddings,
+    sanitize_collection_name,
+)
 
 _vector_store_cache: Dict[str, PGVector] = {}
+
+
+def clear_vector_store_cache() -> None:
+    """Limpa caches de PGVector e modelos de embeddings em memória."""
+    _vector_store_cache.clear()
+    clear_embeddings_cache()
 
 
 def _patch_langchain_postgres_metadata() -> None:

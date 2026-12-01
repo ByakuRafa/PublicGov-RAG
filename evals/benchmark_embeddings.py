@@ -2,16 +2,22 @@ import argparse
 import json
 import os
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import numpy as np
 from langchain_core.documents import Document
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.session import engine
-from app.db.vector_store import get_all_indexed_documents, get_vector_store
+from app.db.vector_store import (
+    clear_vector_store_cache,
+    get_all_indexed_documents,
+    get_vector_store,
+)
 from app.services.embedding_factory import sanitize_collection_name
 from app.services.retrieval_service import hybrid_retrieve_and_rerank, invalidate_bm25_cache
 
@@ -131,6 +137,71 @@ def _drop_collection(collection_name: str) -> None:
         pass
 
 
+def _derive_mrl_collection_from_768d(
+    source_collection: str,
+    target_collection: str,
+    target_dim: int,
+    expected_count: int,
+) -> Optional[int]:
+    """Deriva coleção Matryoshka (MRL) fatiando e renormalizando vetores 768d já salvos."""
+    if _collection_count(source_collection) < expected_count:
+        return None
+
+    try:
+        with engine.begin() as conn:
+            target_uuid = conn.execute(
+                text("SELECT uuid FROM langchain_pg_collection WHERE name = :name"),
+                {"name": target_collection},
+            ).scalar()
+            if not target_uuid:
+                return None
+
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT e.embedding::text, e.document, e.cmetadata
+                    FROM langchain_pg_embedding e
+                    INNER JOIN langchain_pg_collection c ON c.uuid = e.collection_id
+                    WHERE c.name = :source_name
+                    """
+                ),
+                {"source_name": source_collection},
+            ).fetchall()
+
+            if not rows:
+                return None
+
+            payload: List[Dict[str, Any]] = []
+            for emb_text, doc_text, cmetadata in rows:
+                vec = np.fromstring(emb_text.strip("[]"), sep=",", dtype=np.float64)[:target_dim]
+                norm = float(np.linalg.norm(vec))
+                if norm > 0.0:
+                    vec = vec / norm
+                vec_literal = "[" + ",".join(f"{val:.8f}" for val in vec.tolist()) + "]"
+                payload.append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "collection_id": target_uuid,
+                        "embedding": vec_literal,
+                        "document": doc_text,
+                        "cmetadata": json.dumps(cmetadata or {}, ensure_ascii=False),
+                    }
+                )
+
+            insert_sql = text(
+                """
+                INSERT INTO langchain_pg_embedding (id, collection_id, embedding, document, cmetadata)
+                VALUES (:id, :collection_id, CAST(:embedding AS vector), :document, CAST(:cmetadata AS jsonb))
+                """
+            )
+            batch_size = 500
+            for start in range(0, len(payload), batch_size):
+                conn.execute(insert_sql, payload[start : start + batch_size])
+            return len(payload)
+    except Exception:
+        return None
+
+
 def _compute_recall_and_mrr(
     retrieved_docs: List[Document],
     expected_source: str,
@@ -183,9 +254,30 @@ def run_benchmark(
 
             if existing_count == 0:
                 t0 = time.perf_counter()
-                vector_store.add_documents(corpus)
-                index_time_s = round(time.perf_counter() - t0, 2)
-                print(f"    Indexados {len(corpus)} chunks em {index_time_s}s.")
+                derived_count = None
+                if (
+                    "embeddinggemma-2" in candidate.model_name.lower()
+                    and candidate.embedding_dim is not None
+                    and candidate.embedding_dim < 768
+                ):
+                    parent_collection = f"bench_{sanitize_collection_name(candidate.model_name, 768)}"
+                    derived_count = _derive_mrl_collection_from_768d(
+                        source_collection=parent_collection,
+                        target_collection=collection_name,
+                        target_dim=candidate.embedding_dim,
+                        expected_count=len(corpus),
+                    )
+
+                if derived_count:
+                    index_time_s = round(time.perf_counter() - t0, 2)
+                    print(
+                        f"    Derivados {derived_count} vetores {candidate.embedding_dim}d MRL "
+                        f"a partir de '{parent_collection}' em {index_time_s}s."
+                    )
+                else:
+                    vector_store.add_documents(corpus)
+                    index_time_s = round(time.perf_counter() - t0, 2)
+                    print(f"    Indexados {len(corpus)} chunks em {index_time_s}s.")
             else:
                 print(f"    Coleção já possui {existing_count} chunks indexados (use --reindex para recriar).")
 
@@ -233,6 +325,8 @@ def run_benchmark(
             msg = str(exc)
             print(f"    [PULADO] Falha ao carregar/executar {candidate.label}: {msg}")
             skipped.append({"embedding": candidate.label, "reason": msg})
+        finally:
+            clear_vector_store_cache()
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
     json_out = RESULTS_DIR / "benchmark_embeddings.json"

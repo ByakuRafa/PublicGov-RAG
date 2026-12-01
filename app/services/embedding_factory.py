@@ -1,13 +1,34 @@
+import gc
 import os
 import re
 from functools import lru_cache
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
+import torch
 from langchain_core.embeddings import Embeddings
 from langchain_huggingface import HuggingFaceEmbeddings
 from sentence_transformers import SentenceTransformer
 
 from app.core.config import settings
+
+
+def _resolve_torch_dtype() -> Optional[torch.dtype]:
+    """Resolve o dtype ideal para reduzir uso de memória sem perder precisão numérica."""
+    configured = (settings.EMBEDDING_DTYPE or "auto").strip().lower()
+    if configured == "float32":
+        return torch.float32
+    if configured == "float16":
+        return torch.float16
+    if configured == "bfloat16":
+        return torch.bfloat16
+
+    if torch.backends.mps.is_available():
+        return torch.bfloat16
+    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        return torch.bfloat16
+    if torch.cuda.is_available():
+        return torch.float16
+    return None
 
 
 class EmbeddingGemma2Embeddings(Embeddings):
@@ -25,17 +46,25 @@ class EmbeddingGemma2Embeddings(Embeddings):
                 "Valores suportados (Matryoshka): 128, 256, 512 ou 768."
             )
 
-        kwargs = {}
+        kwargs: Dict[str, Any] = {}
         if truncate_dim is not None:
             kwargs["truncate_dim"] = truncate_dim
         if hf_token:
             kwargs["token"] = hf_token
 
+        torch_dtype = _resolve_torch_dtype()
+        if torch_dtype is not None:
+            kwargs["model_kwargs"] = {"dtype": torch_dtype}
+
         self.model = SentenceTransformer(model_name, **kwargs)
         self.truncate_dim = truncate_dim
 
     def _encode(self, texts: List[str], prompt_name: str) -> List[List[float]]:
-        encode_kwargs = {"normalize_embeddings": True}
+        encode_kwargs: Dict[str, Any] = {
+            "normalize_embeddings": True,
+            "batch_size": max(1, int(settings.EMBEDDING_BATCH_SIZE)),
+            "show_progress_bar": len(texts) > 32,
+        }
         if self.truncate_dim is not None:
             encode_kwargs["truncate_dim"] = self.truncate_dim
 
@@ -56,6 +85,17 @@ class EmbeddingGemma2Embeddings(Embeddings):
         return self._encode([text], prompt_name="SearchQuery")[0]
 
 
+def _resolve_embedding_dim(
+    model_name: Optional[str],
+    embedding_dim: Optional[int],
+) -> Optional[int]:
+    if embedding_dim is not None:
+        return embedding_dim
+    if model_name is None or model_name == settings.EMBEDDING_MODEL:
+        return settings.EMBEDDING_DIM
+    return None
+
+
 def sanitize_collection_name(
     model_name: Optional[str] = None,
     embedding_dim: Optional[int] = None,
@@ -63,13 +103,13 @@ def sanitize_collection_name(
     """Gera nome de coleção isolado por modelo e dimensão no pgvector."""
     resolved_model = (model_name or settings.EMBEDDING_MODEL).split("/")[-1].lower()
     slug = re.sub(r"[^a-z0-9]+", "_", resolved_model).strip("_")
-    resolved_dim = embedding_dim if embedding_dim is not None else settings.EMBEDDING_DIM
+    resolved_dim = _resolve_embedding_dim(model_name, embedding_dim)
     if resolved_dim is not None:
         return f"publicgov_{slug}_d{resolved_dim}"
     return f"publicgov_{slug}"
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=2)
 def _cached_embeddings(model_name: str, embedding_dim: Optional[int]) -> Embeddings:
     hf_token = settings.HF_TOKEN.strip() or os.getenv("HF_TOKEN", "").strip() or None
     if hf_token:
@@ -84,7 +124,10 @@ def _cached_embeddings(model_name: str, embedding_dim: Optional[int]) -> Embeddi
 
     return HuggingFaceEmbeddings(
         model_name=model_name,
-        encode_kwargs={"normalize_embeddings": True},
+        encode_kwargs={
+            "normalize_embeddings": True,
+            "batch_size": max(1, int(settings.EMBEDDING_BATCH_SIZE)),
+        },
     )
 
 
@@ -94,5 +137,15 @@ def get_embeddings(
 ) -> Embeddings:
     """Retorna instância singleton (em cache) do modelo de embeddings configurado."""
     resolved_model = model_name or settings.EMBEDDING_MODEL
-    resolved_dim = embedding_dim if embedding_dim is not None else settings.EMBEDDING_DIM
+    resolved_dim = _resolve_embedding_dim(model_name, embedding_dim)
     return _cached_embeddings(resolved_model, resolved_dim)
+
+
+def clear_embeddings_cache() -> None:
+    """Libera modelos de embeddings em cache e memória de GPU/MPS."""
+    _cached_embeddings.cache_clear()
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()

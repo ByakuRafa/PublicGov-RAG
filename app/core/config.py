@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # Embeddings configuráveis (ex.: MiniLM ou google/embeddinggemma-2)
     EMBEDDING_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     EMBEDDING_DIM: Optional[int] = None  # Matryoshka para EmbeddingGemma 2: 128, 256, 512, 768
+    EMBEDDING_BATCH_SIZE: int = 8
+    EMBEDDING_DTYPE: str = "auto"  # auto | bfloat16 | float16 | float32
     HF_TOKEN: str = ""
 
     # Busca Híbrida & Reranking
