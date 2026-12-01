@@ -46,3 +46,42 @@ class QueryResponse(BaseModel):
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     estimated_cost_usd: Optional[float] = None
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, description="Termos ou pergunta para busca híbrida direta no acervo.")
+    doc_type_filter: Optional[str] = Field(default=None, description="Filtro único por doc_type.")
+    doc_types: Optional[List[str]] = Field(default=None, description="Lista opcional de doc_types permitidos.")
+    top_k: int = Field(default=5, ge=1, le=20, description="Quantidade máxima de trechos retornados.")
+
+    @field_validator("doc_type_filter", mode="before")
+    @classmethod
+    def sanitize_search_doc_type(cls, v: Optional[str]) -> Optional[str]:
+        return QueryRequest.sanitize_doc_type_filter(v)
+
+    @field_validator("doc_types", mode="before")
+    @classmethod
+    def sanitize_search_doc_types(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if not v:
+            return None
+        cleaned = [
+            DOC_TYPE_ALIASES.get(item.strip(), item.strip())
+            for item in v
+            if isinstance(item, str) and item.strip()
+        ]
+        return cleaned or None
+
+
+class SearchChunkResult(BaseModel):
+    source_file: str
+    doc_type: str
+    page: Optional[int] = None
+    rrf_score: Optional[float] = None
+    rerank_score: Optional[float] = None
+    content: str
+
+
+class SearchResponse(BaseModel):
+    query: str
+    total_results: int
+    results: List[SearchChunkResult] = Field(default_factory=list)
