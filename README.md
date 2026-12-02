@@ -374,6 +374,7 @@ curl -X POST "http://localhost:8000/api/v1/query/ask" \
 | `GET` | `/api/v1/documents/` | Lista todos os documentos catalogados no PostgreSQL (`id`, `filename`, `doc_type`, `chunks_count`, `uploaded_at`). |
 | `POST` | `/api/v1/documents/upload` | Recebe PDF (`multipart/form-data`), extrai texto (com OCR fallback), faz chunking, indexa no `pgvector` e invalida cache BM25. |
 | `POST` | `/api/v1/query/ask` | Executa o agente LangGraph com busca híbrida + reranking, persiste log e retorna resposta com fontes e telemetria. |
+| `POST` | `/api/v1/query/search` | Busca híbrida direta (`pgvector` + `BM25` + RRF/Rerank) retornando trechos e metadados sem síntese LLM (usado por adaptadores externos como o ADK). |
 | `GET` | `/api/v1/query/history?limit=10` | Histórico de auditoria (`QueryLogModel`) ordenado do mais recente para o mais antigo. |
 | `GET` | `/api/v1/query/metrics` | Telemetria agregada: `total_queries`, `avg_latency_ms`, `total_prompt_tokens`, `total_completion_tokens` e `total_estimated_cost_usd`. |
 | `ALL` | `/mcp` | Endpoint HTTP/Streamable do servidor **MCP** (`FastMCP`). |
