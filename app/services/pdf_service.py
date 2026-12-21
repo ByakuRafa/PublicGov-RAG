@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 from fastapi import UploadFile, HTTPException
@@ -48,45 +49,45 @@ async def process_and_index_pdf(file: UploadFile, doc_type: str, db: Session) ->
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
-    # 2. Tentar extração direta de texto (rápida)
-    loader = PyPDFLoader(file_path)
-    documents = loader.load()
-    
-    valid_docs = [doc for doc in documents if len(doc.page_content.strip()) > 30]
-    
-    # 3. Fallback: Se não houver texto legível, aplica OCR
-    if not valid_docs:
-        print(f"⚠️ Nenhum texto nativo encontrado em '{safe_filename}'. Executando OCR...")
-        valid_docs = _extract_text_with_ocr(file_path)
+    # 2. Extração de texto, OCR fallback, chunking e indexação vetorial em thread separada
+    #    (evita bloquear o event loop do FastAPI e manter /health responsivo)
+    def _extract_chunk_and_index() -> int:
+        loader = PyPDFLoader(file_path)
+        documents = loader.load()
+        valid_docs = [doc for doc in documents if len(doc.page_content.strip()) > 30]
 
-    if not valid_docs:
-        raise HTTPException(
-            status_code=400,
-            detail="Não foi possível extrair nenhum texto do PDF, mesmo após o processamento via OCR."
+        if not valid_docs:
+            print(f"⚠️ Nenhum texto nativo encontrado em '{safe_filename}'. Executando OCR...")
+            valid_docs = _extract_text_with_ocr(file_path)
+
+        if not valid_docs:
+            raise HTTPException(
+                status_code=400,
+                detail="Não foi possível extrair nenhum texto do PDF, mesmo após o processamento via OCR."
+            )
+
+        for doc in valid_docs:
+            doc.metadata["doc_type"] = doc_type
+            doc.metadata["source_file"] = safe_filename
+
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=1000,
+            chunk_overlap=150
         )
+        chunks = text_splitter.split_documents(valid_docs)
 
-    # 4. Enriquecer metadados para busca e citação
-    for doc in valid_docs:
-        doc.metadata["doc_type"] = doc_type
-        doc.metadata["source_file"] = safe_filename
-        
-    # 5. Chunking
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=150
-    )
-    chunks = text_splitter.split_documents(valid_docs)
-    
-    # 6. Indexação no PostgreSQL + pgvector
-    vector_store = get_vector_store()
-    vector_store.add_documents(chunks)
-    invalidate_bm25_cache()
-    
+        vector_store = get_vector_store()
+        vector_store.add_documents(chunks)
+        invalidate_bm25_cache()
+        return len(chunks)
+
+    chunks_count = await asyncio.to_thread(_extract_chunk_and_index)
+
     # 7. Persistência no Banco Relacional
     doc_record = DocumentModel(
         filename=safe_filename,
         doc_type=doc_type,
-        chunks_count=len(chunks)
+        chunks_count=chunks_count
     )
     db.add(doc_record)
     db.commit()

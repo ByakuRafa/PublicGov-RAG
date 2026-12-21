@@ -8,8 +8,16 @@ import requests
 
 from app.core.constants import DOC_TYPES
 
-# Configurações padrão (podem ser sobrescritas por env ou CLI)
-DEFAULT_API_URL = os.getenv("API_URL", "http://127.0.0.1:8000/api/v1/documents/upload")
+# Configurações padrão (podem ser sobrescritas por API_URL, API_PORT ou CLI)
+def resolve_default_api_url() -> str:
+    explicit = os.getenv("API_URL", "").strip()
+    if explicit:
+        return explicit
+    api_port = os.getenv("API_PORT", "8001").strip() or "8001"
+    return f"http://127.0.0.1:{api_port}/api/v1/documents/upload"
+
+
+DEFAULT_API_URL = resolve_default_api_url()
 PASTA_DOCUMENTOS = os.getenv("PASTA_DOCUMENTOS", "./pautas_camara")
 
 
@@ -17,7 +25,7 @@ def descobrir_arquivos_para_upload(
     base_dir: Path,
     default_doc_type: str,
 ) -> List[Tuple[Path, str]]:
-    """Descobre PDFs na raiz (usando default_doc_type) e em subpastas nomeadas pelas 8 categorias DOC_TYPES."""
+    """Descobre PDFs na raiz (usando default_doc_type) e em subpastas nomeadas pelas 9 categorias DOC_TYPES."""
     itens: List[Tuple[Path, str]] = []
 
     for pdf in sorted(base_dir.glob("*.pdf")):
@@ -76,7 +84,7 @@ def carregar_documentos_existentes(api_url: str) -> Set[str]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Upload em lote de PDFs para o PublicGov-RAG.")
     parser.add_argument("default_doc_type", nargs="?", default="Pauta_Sessao", help="Tipo padrão para PDFs na raiz.")
-    parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Endpoint completo de upload (ex.: http://127.0.0.1:8003/api/v1/documents/upload).")
+    parser.add_argument("--api-url", default=None, help="Endpoint completo de upload (padrão: API_URL ou http://127.0.0.1:${API_PORT:-8001}/api/v1/documents/upload).")
     parser.add_argument("--pasta", default=PASTA_DOCUMENTOS, help="Pasta raiz contendo os PDFs ou subpastas doc_type.")
     parser.add_argument("--no-skip-existing", action="store_true", help="Reenvia arquivos mesmo que o filename já exista no catálogo.")
     parser.add_argument("--dry-run", action="store_true", help="Apenas valida a API e lista quantos arquivos seriam enviados.")
@@ -87,7 +95,7 @@ def iniciar_upload_em_lote() -> None:
     args = parse_args()
     pasta_docs = args.pasta
     tipo_documento = args.default_doc_type
-    api_url = args.api_url
+    api_url = args.api_url or resolve_default_api_url()
 
     if not os.path.exists(pasta_docs):
         os.makedirs(pasta_docs)

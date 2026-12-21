@@ -1,7 +1,7 @@
 """Extrator e Downloader em Lote (Batch ETL) do SAPL para o PublicGov-RAG.
 
 Analisa os endpoints REST do SAPL (Interlegis 3.1+), carrega dinamicamente as
-tabelas de lookup (sem hardcode de IDs), classifica os documentos nas 8 categorias
+tabelas de lookup (sem hardcode de IDs), classifica os documentos nas 9 categorias
 oficiais (DOC_TYPES), valida assinatura PDF (%PDF-) e persiste um manifesto de
 checkpoint para execuções incrementais e idempotentes.
 
@@ -250,7 +250,7 @@ def classify_materia(tipo_id: Any, catalog: LookupCatalog) -> str:
         "mocao" in desc
         or "voto de congratulacao" in desc
         or "voto de pesar" in desc
-        or sigla in {"moc", "mocao", "vc", "vp"}
+        or sigla in {"moc", "mocao", "vc", "vp", "vtcon", "vtpes"}
     ):
         return "Mocao"
     if (
@@ -262,7 +262,21 @@ def classify_materia(tipo_id: Any, catalog: LookupCatalog) -> str:
         or "indicacao" in desc
         or "resp. pi" in desc
         or "resposta a pedido" in desc
-        or sigla in {"req", "requerimento", "pedpr", "pin", "ind", "peddi", "pedur", "rpi", "rpp", "arpi"}
+        or sigla in {
+            "req",
+            "requerimento",
+            "pedpr",
+            "pin",
+            "ind",
+            "peddi",
+            "pedur",
+            "rpi",
+            "rpp",
+            "arpi",
+            "respi",
+            "repep",
+            "anrpi",
+        }
     ):
         return "Requerimento_Legislativo"
     if (
@@ -270,14 +284,32 @@ def classify_materia(tipo_id: Any, catalog: LookupCatalog) -> str:
         or "emenda" in desc
         or "veto" in desc
         or "substitutivo" in desc
-        or sigla in {"pl", "plo", "plc", "ple", "pll", "pdl", "pr", "emd", "sub", "vt", "antpr", "emimp"}
+        or sigla in {
+            "pl",
+            "plo",
+            "plc",
+            "ple",
+            "pll",
+            "pdl",
+            "pelom",
+            "pr",
+            "pre",
+            "emd",
+            "semd",
+            "sub",
+            "subst",
+            "vt",
+            "antpr",
+            "emimp",
+            "eirea",
+        }
     ):
         return "Projeto_de_Lei"
     if "ordem do dia" in desc or sigla in {"od"}:
         return "Pauta_Sessao"
     if "parecer" in desc or sigla in {"par", "parecer"}:
         return "Parecer_Comissao"
-    if "resolucao de mesa" in desc or sigla in {"rm", "resm"}:
+    if "resolucao de mesa" in desc or sigla in {"rm", "resm", "relme"}:
         return "Lei_Municipal"
     return "Materia_Legislativa"
 
@@ -288,7 +320,7 @@ def classify_norma(row: Dict[str, Any], catalog: LookupCatalog) -> str:
 
     # Verifica tipos dedicados ou fallback textual para LOM / Regimento Interno
     if (
-        sigla in {"lom", "ri", "elom"}
+        sigla in {"lom", "ri", "elom", "elo"}
         or "lei organica" in desc
         or "regimento interno" in desc
         or "lei organica" in ementa_str
@@ -336,6 +368,7 @@ def collect_sessoes(
                     doc_type="Pauta_Sessao",
                     file_url=normalize_sapl_url(client.base_url, pauta_url),
                     filename=sanitize_filename(f"PAUTA_SESSAO_{rec_id}_N{num}_{data_ini}.pdf"),
+                    updated_at=row.get("data_ultima_atualizacao"),
                     metadata={"numero": num, "data_inicio": data_ini},
                 )
             )
@@ -349,6 +382,7 @@ def collect_sessoes(
                     doc_type="Ata_Sessao",
                     file_url=normalize_sapl_url(client.base_url, ata_url),
                     filename=sanitize_filename(f"ATA_SESSAO_{rec_id}_N{num}_{data_ini}.pdf"),
+                    updated_at=row.get("data_ultima_atualizacao"),
                     metadata={"numero": num, "data_inicio": data_ini},
                 )
             )
@@ -436,7 +470,13 @@ def collect_normas(
                 file_url=normalize_sapl_url(client.base_url, file_url),
                 filename=sanitize_filename(f"{sigla_raw}_{num}_{ano_row}_id{rec_id}.pdf"),
                 updated_at=row.get("data_ultima_atualizacao"),
-                metadata={"origin_materia_id": row.get("materia"), "numero": str(num), "ano": ano_row},
+                metadata={
+                    "origin_materia_id": row.get("materia"),
+                    "numero": str(num),
+                    "ano": ano_row,
+                    "data": row.get("data"),
+                    "data_vigencia": row.get("data_vigencia"),
+                },
             )
         )
     return tasks

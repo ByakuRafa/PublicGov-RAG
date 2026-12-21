@@ -143,11 +143,11 @@ flowchart TD
   * Limite de segurança `MAX_TOOL_ROUNDS = 3` (e `recursion_limit = 12`): ao atingir o teto, força resposta final sem chamadas adicionais de ferramentas.
 * **Busca Híbrida & Reranking** ([`app/services/retrieval_service.py`](app/services/retrieval_service.py)):
   * **Busca Vetorial (`pgvector`)** combinada com **Busca Lexical (`BM25Okapi`)** usando tokenização específica para identificadores legislativos (ex.: `67/2025`, `1.252/2016`), com cache em memória invalidado a cada novo upload.
-  * Fusão via **Reciprocal Rank Fusion (RRF)** (`rrf_k=60`) seguida de reordenação semântica com **Cross-Encoder FlashRank** (`ms-marco-MultiBERT-L-12`, configurável via `ENABLE_RERANKER`).
+  * Fusão via **Reciprocal Rank Fusion (RRF)** (`rrf_k=60`, modo padrão `hybrid_rrf`). O **Cross-Encoder FlashRank** (`ms-marco-MultiBERT-L-12`) vem **desabilitado por padrão** (`ENABLE_RERANKER=false`) com *lazy-load* estrito (zero consumo de RAM quando inativo), podendo ser reativado via `ENABLE_RERANKER=true` para experimentos com GPU.
 * **Fábrica de Embeddings Configurável** ([`app/services/embedding_factory.py`](app/services/embedding_factory.py)):
-  * Padrão leve: `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dimensões).
-  * Opcional de alta precisão: `google/embeddinggemma-2` com *Task-Steered Prompts* (`Document` / `SearchQuery`) e truncamento **Matryoshka (MRL)** em `128`, `256`, `512` ou `768` dimensões.
-  * Coleções isoladas automaticamente no `pgvector` por modelo e dimensão via `sanitize_collection_name` (ex.: `publicgov_paraphrase_multilingual_minilm_l12_v2` ou `publicgov_embeddinggemma_2_d256`).
+  * **Setup recomendado de alto recall**: `google/embeddinggemma-2` em dimensão completa (`768d`, mantendo `EMBEDDING_DIM` vazio/`None`) com *Task-Steered Prompts* (`Document` / `SearchQuery`), atingindo `93.33% Recall@4` e `0.7889 MRR@4` em `hybrid_rrf` (requer `HF_TOKEN` e aceite de licença no HuggingFace; possui validação acionável na inicialização).
+  * **Fallback aberto leve (padrão sem token)**: `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dimensões).
+  * Coleções isoladas automaticamente no `pgvector` por modelo e dimensão via `sanitize_collection_name` (ex.: `publicgov_paraphrase_multilingual_minilm_l12_v2`, `publicgov_embeddinggemma_2` ou `publicgov_embeddinggemma_2_d256`).
 * **Banco Relacional, Telemetria e Observabilidade** ([`app/db/models.py`](app/db/models.py), [`app/core/telemetry.py`](app/core/telemetry.py), [`app/core/observability.py`](app/core/observability.py)):
   * **PostgreSQL 16 + `pgvector`** armazena embeddings (`langchain_pg_*`), catálogo de documentos (`documents`) e logs de auditoria (`query_logs`).
   * Migração segura automática (`ensure_query_logs_schema`) adiciona colunas de telemetria (`latency_ms`, `prompt_tokens`, `completion_tokens`, `estimated_cost_usd`) sem perda de dados.
@@ -187,11 +187,11 @@ O `Dockerfile` ([`.dockerfile`](.dockerfile)) já instala Python 3.12, PyTorch C
    docker compose restart api
    ```
 
-Interfaces disponíveis após subir os containers:
-* **Workbench Web**: `http://localhost:8000/`
-* **Swagger UI**: `http://localhost:8000/docs`
-* **Health Check**: `http://localhost:8000/health`
-* **MCP Streamable HTTP**: `http://localhost:8000/mcp`
+Interfaces disponíveis após subir os containers (portas padrão configuráveis via `API_PORT=8001` e `DB_PORT=5433` para evitar colisão com outros serviços nas portas `8000`/`5432`):
+* **Workbench Web**: `http://localhost:8001/`
+* **Swagger UI**: `http://localhost:8001/docs`
+* **Health Check**: `http://localhost:8001/health`
+* **MCP Streamable HTTP**: `http://localhost:8001/mcp`
 * **Langfuse** *(se habilitado)*: `http://localhost:3000`
 
 ---
@@ -223,9 +223,9 @@ pip install -r requirements.txt
 #### 3. Configuração do `.env` e Inicialização
 ```bash
 cp .env.example .env
-# Edite o .env e defina GOOGLE_API_KEY e DATABASE_URL
+# Edite o .env e defina GOOGLE_API_KEY, DATABASE_URL (porta 5433 se usar docker compose) e opcionalmente HF_TOKEN
 
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
 ---
@@ -238,15 +238,17 @@ Todas as configurações da aplicação são carregadas via Pydantic Settings em
 | :--- | :--- | :--- |
 | `GOOGLE_API_KEY` | `""` *(obrigatória)* | Chave da API do Google Gemini (Google AI Studio). |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Modelo Gemini utilizado pelo agente LangGraph. |
-| `DATABASE_URL` | `postgresql+psycopg://postgres:postgres@localhost:5432/publicgov` | String de conexão PostgreSQL + `pgvector`. |
+| `API_PORT` | `8001` | Porta de host publicada para a API no `docker-compose.yml` (mapeia `${API_PORT:-8001}:8000`) e usada como padrão pelo `batch_upload.py`. |
+| `DB_PORT` | `5433` | Porta de host publicada para o PostgreSQL 16 + `pgvector` no `docker-compose.yml` (mapeia `${DB_PORT:-5433}:5432`). |
+| `DATABASE_URL` | `postgresql+psycopg://postgres:postgres@localhost:5432/publicgov` | String de conexão PostgreSQL + `pgvector` (no `.env.example` aponta para `localhost:5433`). |
 | `UPLOAD_DIR` | `./storage/uploads` | Diretório local onde os PDFs enviados via API são armazenados. |
-| `EMBEDDING_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (ex.: `google/embeddinggemma-2`). |
-| `EMBEDDING_DIM` | `None` | Truncamento Matryoshka para `google/embeddinggemma-2` (`128`, `256`, `512` ou `768`). |
-| `HF_TOKEN` | `""` | Token do HuggingFace para modelos *gated* (necessário para `google/embeddinggemma-2`). |
+| `EMBEDDING_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings. Recomendado para alto recall: `google/embeddinggemma-2` (768d com `EMBEDDING_DIM` vazio). |
+| `EMBEDDING_DIM` | `None` | Truncamento Matryoshka opcional para `google/embeddinggemma-2` (`128`, `256`, `512` ou `768`). Deixe vazio (`None`) para usar os 768d completos recomendados. |
+| `HF_TOKEN` | `""` | Token do HuggingFace para modelos *gated* (obrigatório para `google/embeddinggemma-2`; emite aviso acionável no startup se ausente). |
 | `RETRIEVAL_TOP_K` | `10` | Quantidade de candidatos recuperados por etapa (vetorial / BM25 / RRF). |
-| `RERANK_TOP_N` | `4` | Quantidade final de trechos retornados após o reranking. |
-| `ENABLE_RERANKER` | `true` | Habilita ou desabilita o Cross-Encoder Reranker (FlashRank). |
-| `RERANKER_MODEL` | `ms-marco-MultiBERT-L-12` | Modelo utilizado pelo `flashrank.Ranker`. |
+| `RERANK_TOP_N` | `4` | Quantidade final de trechos retornados após a fusão RRF (ou reranking). |
+| `ENABLE_RERANKER` | `false` | Habilita ou desabilita o Cross-Encoder Reranker (FlashRank). Desabilitado por padrão com *lazy-load* estrito. |
+| `RERANKER_MODEL` | `ms-marco-MultiBERT-L-12` | Modelo utilizado pelo `flashrank.Ranker` quando `ENABLE_RERANKER=true`. |
 | `LANGFUSE_PUBLIC_KEY` | `""` | Chave pública do Langfuse (deixe vazio para desativar). |
 | `LANGFUSE_SECRET_KEY` | `""` | Chave secreta do Langfuse. |
 | `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Host do Langfuse (`http://localhost:3000` para Docker local). |
@@ -256,7 +258,7 @@ Todas as configurações da aplicação são carregadas via Pydantic Settings em
 **Variáveis auxiliares para scripts de ETL, upload e Evals:**
 * `SAPL_BASE_URL` (padrão `https://sapl.santanadolivramento.rs.leg.br`) — URL base usada pelo `sapl_downloader.py`.
 * `PASTA_DOCUMENTOS` (padrão `./pautas_camara`) — pasta de saída do `sapl_downloader.py` e entrada do `batch_upload.py`.
-* `API_URL` (padrão `http://127.0.0.1:8000/api/v1/documents/upload`) — endpoint alvo do `batch_upload.py`.
+* `API_URL` (padrão derivado de `API_PORT`: `http://127.0.0.1:8001/api/v1/documents/upload`) — endpoint alvo do `batch_upload.py`.
 * `EVAL_JUDGE_MODEL` (padrão igual a `GEMINI_MODEL`) — modelo LLM juiz usado pelo RAGAS em `evals/run_eval.py`.
 
 ---
@@ -370,11 +372,11 @@ curl -X POST "http://localhost:8000/api/v1/query/ask" \
 | Método | Endpoint | Descrição |
 | :--- | :--- | :--- |
 | `GET` | `/` | Workbench Web de Observabilidade & Experimentação (Playground, Ingestão e Telemetria). |
-| `GET` | `/health` | Saúde da API, versão, `llm_model`, `embedding_model`, `embedding_dim`, `vector_backend` e `langfuse_enabled`. |
+| `GET` | `/health` | Saúde da API, versão, `llm_model`, `embedding_model`, `embedding_dim`, `vector_backend`, `reranker_enabled`, `retrieval_mode`, `total_documents`, `coverage_by_doc_type` (todas as 9 categorias `DOC_TYPES`) e `langfuse_enabled`. |
 | `GET` | `/api/v1/documents/` | Lista todos os documentos catalogados no PostgreSQL (`id`, `filename`, `doc_type`, `chunks_count`, `uploaded_at`). |
 | `POST` | `/api/v1/documents/upload` | Recebe PDF (`multipart/form-data`), extrai texto (com OCR fallback), faz chunking, indexa no `pgvector` e invalida cache BM25. |
-| `POST` | `/api/v1/query/ask` | Executa o agente LangGraph com busca híbrida + reranking, persiste log e retorna resposta com fontes e telemetria. |
-| `POST` | `/api/v1/query/search` | Busca híbrida direta (`pgvector` + `BM25` + RRF/Rerank) retornando trechos e metadados sem síntese LLM (usado por adaptadores externos como o ADK). |
+| `POST` | `/api/v1/query/ask` | Executa o agente LangGraph com busca híbrida (+ reranking opcional), persiste log e retorna resposta com fontes e telemetria. |
+| `POST` | `/api/v1/query/search` | Busca híbrida direta sem LLM (`pgvector` + `BM25` + RRF). Aceita `doc_type`, `doc_type_filter` ou `doc_types` (com aliases como `Pauta_Legislativa -> Pauta_Sessao`) e retorna `retrieval_mode`, `latency_ms`, `total_hits` e hits estruturados (`chunk_id`, `content`, `score`, `doc_type`, `source_file`, `page`, `metadata`). |
 | `GET` | `/api/v1/query/history?limit=10` | Histórico de auditoria (`QueryLogModel`) ordenado do mais recente para o mais antigo. |
 | `GET` | `/api/v1/query/metrics` | Telemetria agregada: `total_queries`, `avg_latency_ms`, `total_prompt_tokens`, `total_completion_tokens` e `total_estimated_cost_usd`. |
 | `ALL` | `/mcp` | Endpoint HTTP/Streamable do servidor **MCP** (`FastMCP`). |
@@ -459,11 +461,17 @@ python -m evals.benchmark_embeddings --models minilm gemma-768 gemma-256 --from-
 
 | Embedding | Modo de Busca | Recall@4 | MRR@4 | Latência Média (ms) | Indexação (s) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `MiniLM-L12-v2 (384d)` | `vector_only` | `80.00%` | `0.7056` | `40.0` | `5.26` |
-| `MiniLM-L12-v2 (384d)` | `hybrid_rrf` | `93.33%` | `0.8667` | `50.5` | `5.26` |
-| `MiniLM-L12-v2 (384d)` | `hybrid_rrf_rerank` | `93.33%` | `0.7889` | `2510.2` | `5.26` |
+| `MiniLM-L12-v2 (384d)` | `vector_only` | `40.00%` | `0.3222` | `2497.8` | `19.05` |
+| `MiniLM-L12-v2 (384d)` | `hybrid_rrf` | `86.67%` | `0.6056` | `309.0` | `19.05` |
+| `MiniLM-L12-v2 (384d)` | `hybrid_rrf_rerank` | `60.00%` | `0.3944` | `1355.8` | `19.05` |
+| `EmbeddingGemma-2 (768d)` | `vector_only` | `73.33%` | `0.6667` | `190.5` | `0.0` |
+| `EmbeddingGemma-2 (768d)` | `hybrid_rrf` | **`93.33%`** | **`0.7889`** | **`216.1`** | `0.0` |
+| `EmbeddingGemma-2 (768d)` | `hybrid_rrf_rerank` | `73.33%` | `0.6167` | `13407.6` | `0.0` |
+| `EmbeddingGemma-2 (256d MRL)` | `vector_only` | `60.00%` | `0.5167` | `255.1` | `3.02` |
+| `EmbeddingGemma-2 (256d MRL)` | `hybrid_rrf` | `80.00%` | `0.7000` | `203.3` | `3.02` |
+| `EmbeddingGemma-2 (256d MRL)` | `hybrid_rrf_rerank` | `66.67%` | `0.5333` | `1130.5` | `3.02` |
 
-> **Observação prática**: A fusão `hybrid_rrf` (busca vetorial + `BM25` com tokenização legislativa) aumentou o `Recall@4` de `80.00%` para `93.33%` e o `MRR@4` de `0.7056` para `0.8667` adicionando apenas ~`10.5 ms` à busca, enquanto o reranking via Cross-Encoder em CPU elevou a latência média para `2510.2 ms` (podendo ser alternado via `ENABLE_RERANKER=true|false`).
+> **Conclusão empírica**: `EmbeddingGemma-2 (768d)` + `hybrid_rrf` (sem reranker) alcançou o melhor equilíbrio entre qualidade e latência (`93.33% Recall@4`, `0.7889 MRR@4`, `216.1 ms`), enquanto o Cross-Encoder FlashRank degradou o Recall em todos os modelos e elevou a latência em até `62x` em CPU. Por isso, `ENABLE_RERANKER=false` passou a ser o padrão em produção.
 
 ---
 

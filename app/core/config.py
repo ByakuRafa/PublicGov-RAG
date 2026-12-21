@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     # Busca Híbrida & Reranking
     RETRIEVAL_TOP_K: int = 10
     RERANK_TOP_N: int = 4
-    ENABLE_RERANKER: bool = True
+    ENABLE_RERANKER: bool = False
     RERANKER_MODEL: str = "ms-marco-MultiBERT-L-12"
 
     # Observabilidade Langfuse (via .env)

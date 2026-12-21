@@ -1,8 +1,7 @@
 import re
 from functools import lru_cache
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from flashrank import Ranker, RerankRequest
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
 
@@ -24,8 +23,19 @@ def _tokenize_legislative(text: str) -> List[str]:
     return re.findall(r"[a-zA-ZÀ-ÿ0-9]+(?:[./-][a-zA-ZÀ-ÿ0-9]+)*", text.lower())
 
 
+def get_retrieval_mode(use_hybrid: bool = True, use_reranker: Optional[bool] = None) -> str:
+    """Retorna o modo efetivo de recuperação ('vector_only', 'hybrid_rrf' ou 'hybrid_rrf_rerank')."""
+    if not use_hybrid:
+        return "vector_only"
+    reranker_active = settings.ENABLE_RERANKER if use_reranker is None else (use_reranker and settings.ENABLE_RERANKER)
+    return "hybrid_rrf_rerank" if reranker_active else "hybrid_rrf"
+
+
 @lru_cache(maxsize=2)
-def _get_reranker(model_name: str) -> Ranker:
+def _get_reranker(model_name: str) -> Any:
+    """Carrega flashrank.Ranker sob demanda (lazy-load), apenas quando ENABLE_RERANKER=true."""
+    from flashrank import Ranker
+
     return Ranker(model_name=model_name)
 
 
@@ -119,7 +129,7 @@ def rerank_documents(
     documents: List[Document],
     top_n: int,
 ) -> List[Document]:
-    """Reordena candidatos com Cross-Encoder (FlashRank)."""
+    """Reordena candidatos com Cross-Encoder (FlashRank), com lazy-load estrito."""
     if not documents or not settings.ENABLE_RERANKER:
         return documents[:top_n]
 
@@ -132,6 +142,8 @@ def rerank_documents(
         for idx, doc in enumerate(documents)
     ]
     try:
+        from flashrank import RerankRequest
+
         ranker = _get_reranker(settings.RERANKER_MODEL)
         rerank_req = RerankRequest(query=query, passages=passages)
         results = ranker.rerank(rerank_req)
@@ -142,7 +154,7 @@ def rerank_documents(
             meta["rerank_score"] = round(float(item.get("score", 0.0)), 6)
             reranked.append(Document(page_content=item["text"], metadata=meta))
         return reranked
-    except Exception as exc:
+    except Exception:
         # Fallback defensivo caso modelo ou ambiente FlashRank apresente falha
         return documents[:top_n]
 

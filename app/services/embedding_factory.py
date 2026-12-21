@@ -1,19 +1,64 @@
 import gc
+import logging
 import os
 import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
-import torch
 from langchain_core.embeddings import Embeddings
-from langchain_huggingface import HuggingFaceEmbeddings
-from sentence_transformers import SentenceTransformer
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
 
-def _resolve_torch_dtype() -> Optional[torch.dtype]:
+FALLBACK_OPEN_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+GATED_EMBEDDING_PATTERNS = ("google/embeddinggemma", "embeddinggemma-2")
+
+
+def is_gated_embedding_model(model_name: Optional[str]) -> bool:
+    """Identifica modelos HuggingFace gated que exigem aceite de licença e HF_TOKEN."""
+    normalized = (model_name or "").strip().lower()
+    return any(pattern in normalized for pattern in GATED_EMBEDDING_PATTERNS)
+
+
+def _resolve_hf_token(hf_token: Optional[str] = None) -> Optional[str]:
+    token = (
+        (hf_token or "").strip()
+        or (settings.HF_TOKEN or "").strip()
+        or os.getenv("HF_TOKEN", "").strip()
+        or os.getenv("HUGGING_FACE_HUB_TOKEN", "").strip()
+    )
+    return token or None
+
+
+def validate_embedding_config(
+    model_name: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    raise_on_missing_token: bool = False,
+) -> Optional[str]:
+    """Valida se um modelo gated possui HF_TOKEN configurado e emite orientação acionável."""
+    resolved_model = (model_name or settings.EMBEDDING_MODEL).strip()
+    resolved_token = _resolve_hf_token(hf_token)
+
+    if is_gated_embedding_model(resolved_model) and not resolved_token:
+        message = (
+            f"O modelo de embeddings '{resolved_model}' é um repositório gated no HuggingFace e "
+            "HF_TOKEN não está configurado. Para utilizá-lo:\n"
+            f"  1) Aceite os termos de licença em https://huggingface.co/{resolved_model} e defina "
+            "HF_TOKEN=hf_... no arquivo .env (mantenha EMBEDDING_DIM vazio para usar 768d completos); ou\n"
+            f"  2) Faça fallback para o modelo aberto definindo EMBEDDING_MODEL={FALLBACK_OPEN_EMBEDDING_MODEL}."
+        )
+        logger.warning(message)
+        if raise_on_missing_token:
+            raise RuntimeError(message)
+        return message
+    return None
+
+
+def _resolve_torch_dtype() -> Any:
     """Resolve o dtype ideal para reduzir uso de memória sem perder precisão numérica."""
+    import torch
+
     configured = (settings.EMBEDDING_DTYPE or "auto").strip().lower()
     if configured == "float32":
         return torch.float32
@@ -46,17 +91,31 @@ class EmbeddingGemma2Embeddings(Embeddings):
                 "Valores suportados (Matryoshka): 128, 256, 512 ou 768."
             )
 
+        resolved_token = _resolve_hf_token(hf_token)
+        warning_msg = validate_embedding_config(
+            model_name=model_name,
+            hf_token=resolved_token,
+            raise_on_missing_token=False,
+        )
+
         kwargs: Dict[str, Any] = {}
         if truncate_dim is not None:
             kwargs["truncate_dim"] = truncate_dim
-        if hf_token:
-            kwargs["token"] = hf_token
+        if resolved_token:
+            kwargs["token"] = resolved_token
 
         torch_dtype = _resolve_torch_dtype()
         if torch_dtype is not None:
             kwargs["model_kwargs"] = {"dtype": torch_dtype}
 
-        self.model = SentenceTransformer(model_name, **kwargs)
+        from sentence_transformers import SentenceTransformer
+
+        try:
+            self.model = SentenceTransformer(model_name, **kwargs)
+        except Exception as exc:
+            if warning_msg:
+                raise RuntimeError(f"{warning_msg}\nDetalhe original: {exc}") from exc
+            raise
         self.truncate_dim = truncate_dim
 
     def _encode(self, texts: List[str], prompt_name: str) -> List[List[float]]:
@@ -111,7 +170,7 @@ def sanitize_collection_name(
 
 @lru_cache(maxsize=2)
 def _cached_embeddings(model_name: str, embedding_dim: Optional[int]) -> Embeddings:
-    hf_token = settings.HF_TOKEN.strip() or os.getenv("HF_TOKEN", "").strip() or None
+    hf_token = _resolve_hf_token()
     if hf_token:
         os.environ.setdefault("HF_TOKEN", hf_token)
 
@@ -121,6 +180,10 @@ def _cached_embeddings(model_name: str, embedding_dim: Optional[int]) -> Embeddi
             truncate_dim=embedding_dim,
             hf_token=hf_token,
         )
+
+    validate_embedding_config(model_name=model_name, hf_token=hf_token, raise_on_missing_token=False)
+
+    from langchain_huggingface import HuggingFaceEmbeddings
 
     return HuggingFaceEmbeddings(
         model_name=model_name,
@@ -145,7 +208,12 @@ def clear_embeddings_cache() -> None:
     """Libera modelos de embeddings em cache e memória de GPU/MPS."""
     _cached_embeddings.cache_clear()
     gc.collect()
-    if torch.backends.mps.is_available():
-        torch.mps.empty_cache()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    try:
+        import torch
+
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass

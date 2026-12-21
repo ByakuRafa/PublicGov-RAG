@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.constants import DOC_TYPES, DOC_TYPE_ALIASES
@@ -50,11 +50,21 @@ class QueryResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Termos ou pergunta para busca híbrida direta no acervo.")
-    doc_type_filter: Optional[str] = Field(default=None, description="Filtro único por doc_type.")
-    doc_types: Optional[List[str]] = Field(default=None, description="Lista opcional de doc_types permitidos.")
+    doc_type: Optional[str] = Field(
+        default=None,
+        description="Filtro único por doc_type (aceita aliases como Pauta_Legislativa -> Pauta_Sessao).",
+    )
+    doc_type_filter: Optional[str] = Field(
+        default=None,
+        description="Alias retrocompatível para doc_type.",
+    )
+    doc_types: Optional[List[str]] = Field(
+        default=None,
+        description="Lista opcional de doc_types permitidos.",
+    )
     top_k: int = Field(default=5, ge=1, le=20, description="Quantidade máxima de trechos retornados.")
 
-    @field_validator("doc_type_filter", mode="before")
+    @field_validator("doc_type", "doc_type_filter", mode="before")
     @classmethod
     def sanitize_search_doc_type(cls, v: Optional[str]) -> Optional[str]:
         return QueryRequest.sanitize_doc_type_filter(v)
@@ -64,24 +74,42 @@ class SearchRequest(BaseModel):
     def sanitize_search_doc_types(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if not v:
             return None
-        cleaned = [
-            DOC_TYPE_ALIASES.get(item.strip(), item.strip())
-            for item in v
-            if isinstance(item, str) and item.strip()
-        ]
+        cleaned: List[str] = []
+        for item in v:
+            sanitized = QueryRequest.sanitize_doc_type_filter(item) if isinstance(item, str) else None
+            if sanitized and sanitized not in cleaned:
+                cleaned.append(sanitized)
         return cleaned or None
+
+    def resolve_doc_type_filters(self) -> Tuple[Optional[str], Optional[List[str]]]:
+        """Resolve doc_type, doc_type_filter e doc_types em (single_filter, multi_filter)."""
+        merged: List[str] = []
+        for candidate in (self.doc_type, self.doc_type_filter, *(self.doc_types or [])):
+            if candidate and candidate not in merged:
+                merged.append(candidate)
+        if not merged:
+            return None, None
+        if len(merged) == 1:
+            return merged[0], None
+        return None, merged
 
 
 class SearchChunkResult(BaseModel):
-    source_file: str
+    chunk_id: str
+    content: str
+    score: float
     doc_type: str
-    page: Optional[int] = None
+    source_file: str
+    page: int = 0
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     rrf_score: Optional[float] = None
     rerank_score: Optional[float] = None
-    content: str
 
 
 class SearchResponse(BaseModel):
     query: str
+    retrieval_mode: str
+    latency_ms: float
+    total_hits: int
     total_results: int
     results: List[SearchChunkResult] = Field(default_factory=list)

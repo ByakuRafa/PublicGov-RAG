@@ -1,4 +1,7 @@
+import hashlib
 import logging
+import time
+from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -11,7 +14,7 @@ from app.schemas.query import (
     SearchResponse,
 )
 from app.services.rag_service import answer_question
-from app.services.retrieval_service import hybrid_retrieve_and_rerank
+from app.services.retrieval_service import get_retrieval_mode, hybrid_retrieve_and_rerank
 from app.db.models import QueryLogModel
 
 logger = logging.getLogger(__name__)
@@ -34,32 +37,97 @@ async def ask_oracle(request: QueryRequest, db: Session = Depends(get_db)):
         )
 
 
+def _parse_page(raw_page: Any) -> int:
+    if raw_page is None or isinstance(raw_page, bool):
+        return 0
+    try:
+        return int(raw_page)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_optional_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_chunk_id(metadata: dict, source_file: str, doc_type: str, page: int, content: str) -> str:
+    explicit = metadata.get("chunk_id") or metadata.get("id")
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    digest_input = f"{source_file}|{doc_type}|{page}|{content}".encode("utf-8")
+    return hashlib.sha256(digest_input).hexdigest()[:24]
+
+
 @router.post("/search", response_model=SearchResponse)
 def search_chunks(request: SearchRequest):
     """Executa busca híbrida (pgvector + BM25 + RRF/Rerank) retornando trechos sem síntese LLM."""
+    clean_query = request.query.strip()
+    if not clean_query:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="O campo 'query' não pode ser vazio.",
+        )
+
+    single_filter, multi_filter = request.resolve_doc_type_filters()
+    started = time.perf_counter()
     try:
         docs = hybrid_retrieve_and_rerank(
-            query=request.query.strip(),
-            doc_type_filter=request.doc_type_filter,
-            doc_types=request.doc_types,
+            query=clean_query,
+            doc_type_filter=single_filter,
+            doc_types=multi_filter,
             top_n=request.top_k,
         )
-        results = [
-            SearchChunkResult(
-                source_file=str(doc.metadata.get("source_file", "Desconhecido")),
-                doc_type=str(doc.metadata.get("doc_type", "Desconhecido")),
-                page=doc.metadata.get("page"),
-                rrf_score=doc.metadata.get("rrf_score"),
-                rerank_score=doc.metadata.get("rerank_score"),
-                content=doc.page_content,
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        retrieval_mode = get_retrieval_mode(use_hybrid=True)
+
+        results = []
+        for doc in docs:
+            raw_meta = dict(doc.metadata or {})
+            source_file = str(raw_meta.get("source_file") or "Desconhecido")
+            doc_type = str(raw_meta.get("doc_type") or "Desconhecido")
+            page = _parse_page(raw_meta.get("page"))
+            content = doc.page_content or ""
+            chunk_id = _build_chunk_id(raw_meta, source_file, doc_type, page, content)
+
+            rrf_score = _parse_optional_float(raw_meta.get("rrf_score"))
+            rerank_score = _parse_optional_float(raw_meta.get("rerank_score"))
+            fallback_score = _parse_optional_float(raw_meta.get("score"))
+            score = (
+                rerank_score
+                if rerank_score is not None
+                else (rrf_score if rrf_score is not None else (fallback_score if fallback_score is not None else 0.0))
             )
-            for doc in docs
-        ]
+
+            results.append(
+                SearchChunkResult(
+                    chunk_id=chunk_id,
+                    content=content,
+                    score=score,
+                    doc_type=doc_type,
+                    source_file=source_file,
+                    page=page,
+                    metadata=raw_meta,
+                    rrf_score=rrf_score,
+                    rerank_score=rerank_score,
+                )
+            )
+
+        total_hits = len(results)
         return SearchResponse(
-            query=request.query.strip(),
-            total_results=len(results),
+            query=clean_query,
+            retrieval_mode=retrieval_mode,
+            latency_ms=latency_ms,
+            total_hits=total_hits,
+            total_results=total_hits,
             results=results,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Erro na busca híbrida direta: %s", exc)
         raise HTTPException(

@@ -20,8 +20,14 @@ def consultar_legislacao_municipal(
     consulta: str,
     top_k: int = 4,
 ) -> List[Dict[str, Any]]:
-    """Busca trechos em Leis Municipais, Projetos de Lei, Regimento Interno e Pareceres via busca híbrida + reranking."""
-    target_types = ["Lei_Municipal", "Projeto_de_Lei", "Regimento_e_LOM", "Parecer_Comissao"]
+    """Busca trechos em Leis Municipais, Projetos de Lei, Regimento Interno, Pareceres e Matérias Legislativas via busca híbrida."""
+    target_types = [
+        "Lei_Municipal",
+        "Projeto_de_Lei",
+        "Regimento_e_LOM",
+        "Parecer_Comissao",
+        "Materia_Legislativa",
+    ]
     docs = hybrid_retrieve_and_rerank(query=consulta, doc_types=target_types, top_n=top_k)
     if not docs:
         docs = hybrid_retrieve_and_rerank(query=consulta, top_n=top_k)
@@ -31,6 +37,7 @@ def consultar_legislacao_municipal(
             "source_file": doc.metadata.get("source_file", "Desconhecido"),
             "doc_type": doc.metadata.get("doc_type", "Desconhecido"),
             "page": doc.metadata.get("page"),
+            "rrf_score": doc.metadata.get("rrf_score"),
             "rerank_score": doc.metadata.get("rerank_score"),
             "content": doc.page_content,
         }
@@ -43,13 +50,14 @@ def consultar_pautas_e_votacoes(
     consulta: str,
     top_k: int = 4,
 ) -> List[Dict[str, Any]]:
-    """Busca trechos em Pautas de Sessões, Atas de Votação, Moções e Requerimentos via busca híbrida + reranking."""
+    """Busca trechos em Pautas de Sessões, Atas de Votação, Moções, Requerimentos e Matérias Legislativas via busca híbrida."""
     target_types = [
         "Pauta_Sessao",
         "Pauta_Legislativa",
         "Ata_Sessao",
         "Mocao",
         "Requerimento_Legislativo",
+        "Materia_Legislativa",
     ]
     docs = hybrid_retrieve_and_rerank(query=consulta, doc_types=target_types, top_n=top_k)
     if not docs:
@@ -60,6 +68,7 @@ def consultar_pautas_e_votacoes(
             "source_file": doc.metadata.get("source_file", "Desconhecido"),
             "doc_type": doc.metadata.get("doc_type", "Desconhecido"),
             "page": doc.metadata.get("page"),
+            "rrf_score": doc.metadata.get("rrf_score"),
             "rerank_score": doc.metadata.get("rerank_score"),
             "content": doc.page_content,
         }
