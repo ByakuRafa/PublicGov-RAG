@@ -1,3 +1,7 @@
+# Em hosts Linux x86_64 CPU-only, instale primeiro o wheel leve do PyTorch CPU
+# para evitar baixar dependencias CUDA (~2-3 GB) via sentence-transformers:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements.txt
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0
 sqlalchemy>=2.0.0

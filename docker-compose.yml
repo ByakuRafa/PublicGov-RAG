@@ -21,6 +21,8 @@ services:
     build:
       context: .
       dockerfile: .dockerfile
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     container_name: publicgov_rag_api
     depends_on:
       db:

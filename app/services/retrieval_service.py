@@ -1,3 +1,5 @@
+import gc
+import logging
 import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
@@ -8,6 +10,8 @@ from rank_bm25 import BM25Okapi
 from app.core.config import settings
 from app.db.vector_store import get_all_indexed_documents, get_vector_store
 from app.services.embedding_factory import sanitize_collection_name
+
+logger = logging.getLogger(__name__)
 
 # Cache em memória do índice lexical por (collection_name, doc_type_filter)
 _bm25_cache: Dict[Tuple[str, Optional[str]], Tuple[BM25Okapi, List[Document]]] = {}
@@ -34,9 +38,20 @@ def get_retrieval_mode(use_hybrid: bool = True, use_reranker: Optional[bool] = N
 @lru_cache(maxsize=2)
 def _get_reranker(model_name: str) -> Any:
     """Carrega flashrank.Ranker sob demanda (lazy-load), apenas quando ENABLE_RERANKER=true."""
+    logger.warning(
+        "Inicializando Cross-Encoder FlashRank '%s'. Observação: FlashRank executa via "
+        "ONNX Runtime em CPUExecutionProvider (mesmo em hosts GPU/MPS) e pode elevar a latência em CPU.",
+        model_name,
+    )
     from flashrank import Ranker
 
     return Ranker(model_name=model_name)
+
+
+def clear_reranker_cache() -> None:
+    """Libera sessões ONNX do FlashRank mantidas em cache na RAM."""
+    _get_reranker.cache_clear()
+    gc.collect()
 
 
 def _get_bm25_index(
@@ -128,9 +143,10 @@ def rerank_documents(
     query: str,
     documents: List[Document],
     top_n: int,
+    force_enable: bool = False,
 ) -> List[Document]:
     """Reordena candidatos com Cross-Encoder (FlashRank), com lazy-load estrito."""
-    if not documents or not settings.ENABLE_RERANKER:
+    if not documents or (not settings.ENABLE_RERANKER and not force_enable):
         return documents[:top_n]
 
     passages = [
@@ -167,10 +183,14 @@ def hybrid_retrieve_and_rerank(
     top_n: Optional[int] = None,
     use_hybrid: bool = True,
     use_reranker: bool = True,
+    force_reranker: bool = False,
     embedding_model: Optional[str] = None,
     embedding_dim: Optional[int] = None,
     collection_name: Optional[str] = None,
     corpus_override: Optional[List[Document]] = None,
+    device: Optional[str] = None,
+    dtype: Optional[str] = None,
+    batch_size: Optional[int] = None,
 ) -> List[Document]:
     """Executa busca vetorial (pgvector) + BM25 com RRF e reranking FlashRank."""
     k = top_k or settings.RETRIEVAL_TOP_K
@@ -184,6 +204,9 @@ def hybrid_retrieve_and_rerank(
         embedding_model=embedding_model,
         embedding_dim=embedding_dim,
         collection_name=resolved_collection,
+        device=device,
+        dtype=dtype,
+        batch_size=batch_size,
     )
 
     pg_filter = None
@@ -218,6 +241,11 @@ def hybrid_retrieve_and_rerank(
 
         candidates = reciprocal_rank_fusion([vector_docs, bm25_docs])[:k]
 
-    if use_reranker and settings.ENABLE_RERANKER:
-        return rerank_documents(query=query, documents=candidates, top_n=n)
+    if use_reranker and (settings.ENABLE_RERANKER or force_reranker):
+        return rerank_documents(
+            query=query,
+            documents=candidates,
+            top_n=n,
+            force_enable=force_reranker,
+        )
     return candidates[:n]

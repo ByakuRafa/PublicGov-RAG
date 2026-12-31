@@ -2,17 +2,27 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-# Evita deadlock/abort de destrutores C++ (tokenizers/OpenMP) no encerramento no macOS
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("OMP_NUM_THREADS", "1")
+from app.core.config import settings
+from app.core.hardware import (
+    apply_early_process_env,
+    collect_runtime_fingerprint,
+    configure_cpu_runtime,
+    detect_hardware_capabilities,
+    resolve_embedding_runtime,
+)
+
+# Evita deadlock de tokenizers; mantém OMP_NUM_THREADS=1 no macOS para destrutores C++
+apply_early_process_env(tokenizers_parallelism=settings.TOKENIZERS_PARALLELISM)
+if sys.platform == "darwin":
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 from sqlalchemy import func
 
-from app.core.config import settings
 from app.core.constants import DOC_TYPES
 from app.db.models import DocumentModel
 from app.db.session import SessionLocal
@@ -345,6 +355,25 @@ def run_evaluation(
             "GOOGLE_API_KEY não configurada no .env. Configure a chave antes de rodar evals."
         )
 
+    caps = detect_hardware_capabilities()
+    runtime = resolve_embedding_runtime(
+        model_name=settings.EMBEDDING_MODEL,
+        requested_device=settings.EMBEDDING_DEVICE,
+        requested_dtype=settings.EMBEDDING_DTYPE,
+        configured_batch_size=settings.EMBEDDING_BATCH_SIZE,
+        text_only=settings.EMBEDDING_TEXT_ONLY,
+        configured_cpu_threads=settings.CPU_NUM_THREADS,
+        configured_interop_threads=settings.CPU_NUM_INTEROP_THREADS,
+        capabilities=caps,
+    )
+    if runtime.device == "cpu":
+        configure_cpu_runtime(
+            num_threads=runtime.cpu_num_threads,
+            num_interop_threads=runtime.cpu_num_interop_threads or 1,
+            tokenizers_parallelism=settings.TOKENIZERS_PARALLELISM,
+            capabilities=caps,
+        )
+
     coverage = inspect_corpus_coverage()
     print(
         f"Corpus indexado: {coverage['indexed_documents_count']} documentos "
@@ -367,11 +396,14 @@ def run_evaluation(
         prompt_summaries.append(summary)
         details_by_prompt[pv] = predictions
 
+    runtime_fingerprint = collect_runtime_fingerprint(runtime=runtime, capabilities=caps)
+
     primary_summary = prompt_summaries[-1] if prompt_summaries else {}
     report: Dict[str, Any] = {
         "model": settings.GEMINI_MODEL,
         "embedding_model": settings.EMBEDDING_MODEL,
         "embedding_dim": settings.EMBEDDING_DIM,
+        "runtime_fingerprint": runtime_fingerprint,
         "dataset_path": str(resolved_path.relative_to(EVALS_DIR.parent))
         if resolved_path.is_relative_to(EVALS_DIR.parent)
         else str(resolved_path),

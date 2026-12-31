@@ -1,5 +1,14 @@
 FROM python:3.12-slim
 
+# Permite alternar entre imagem leve CPU-only (padrao) e CUDA via build-arg:
+#   docker build -f .dockerfile --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 .
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
+ENV TOKENIZERS_PARALLELISM=false \
+    EMBEDDING_DEVICE=auto \
+    EMBEDDING_DTYPE=auto \
+    EMBEDDING_TEXT_ONLY=true
+
 # Instala Poppler e Tesseract com suporte a Português
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
@@ -12,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+RUN pip install --no-cache-dir torch --index-url "${TORCH_INDEX_URL}" \
     && pip install --no-cache-dir -r requirements.txt
 
 COPY . .

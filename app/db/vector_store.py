@@ -16,9 +16,48 @@ _vector_store_cache: Dict[str, PGVector] = {}
 
 
 def clear_vector_store_cache() -> None:
-    """Limpa caches de PGVector e modelos de embeddings em memória."""
+    """Limpa caches de PGVector, modelos de embeddings e sessões FlashRank em memória."""
     _vector_store_cache.clear()
     clear_embeddings_cache()
+    try:
+        from app.services.retrieval_service import clear_reranker_cache
+
+        clear_reranker_cache()
+    except Exception:
+        pass
+
+
+def get_collection_vector_dim(collection_name: str) -> Optional[int]:
+    """Consulta a dimensionalidade real dos vetores já persistidos em uma coleção pgvector."""
+    sql = """
+        SELECT vector_dims(e.embedding)
+        FROM langchain_pg_embedding e
+        INNER JOIN langchain_pg_collection c ON c.uuid = e.collection_id
+        WHERE c.name = :collection_name
+        LIMIT 1
+    """
+    try:
+        with engine.connect() as conn:
+            val = conn.execute(text(sql), {"collection_name": collection_name}).scalar()
+            return int(val) if val is not None else None
+    except SQLAlchemyError:
+        return None
+
+
+def verify_collection_compatibility(
+    collection_name: str,
+    expected_dim: Optional[int],
+) -> None:
+    """Garante que não haja mistura incompatível de dimensões vetoriais na mesma coleção pgvector."""
+    if expected_dim is None:
+        return
+    existing_dim = get_collection_vector_dim(collection_name)
+    if existing_dim is not None and existing_dim != expected_dim:
+        raise ValueError(
+            f"Incompatibilidade de dimensão na coleção pgvector '{collection_name}': "
+            f"vetores persistidos possuem {existing_dim}d, mas o modelo/configuração atual exige {expected_dim}d. "
+            "Use uma coleção dedicada (via sanitize_collection_name) ou recrie o índice (--reindex)."
+        )
 
 
 def _patch_langchain_postgres_metadata() -> None:
@@ -37,6 +76,9 @@ def get_vector_store(
     embedding_model: Optional[str] = None,
     embedding_dim: Optional[int] = None,
     collection_name: Optional[str] = None,
+    device: Optional[str] = None,
+    dtype: Optional[str] = None,
+    batch_size: Optional[int] = None,
 ) -> PGVector:
     """Retorna o Vector Store PostgreSQL + pgvector isolado por modelo/dimensão."""
     resolved_collection = collection_name or sanitize_collection_name(
@@ -52,6 +94,9 @@ def get_vector_store(
     embeddings = get_embeddings(
         model_name=embedding_model,
         embedding_dim=embedding_dim,
+        device=device,
+        dtype=dtype,
+        batch_size=batch_size,
     )
 
     store = PGVector(
